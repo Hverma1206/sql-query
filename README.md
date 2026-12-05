@@ -2,6 +2,8 @@
 
 Ask questions about a database in plain English. An LLM (DeepSeek through an OpenAI-compatible API) writes the SQL, the app checks it, runs it read-only, and shows the results with the SQL used.
 
+![QueryMind answering a question](docs/screenshot.png)
+
 This is a stripped-down version of [Saksham-Palmia/querymind](https://github.com/Saksham-Palmia/querymind) (MIT):
 
 | Original | This version |
