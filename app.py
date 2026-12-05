@@ -18,7 +18,7 @@ from pathlib import Path
 
 # ── Hardcoded settings (environment variables override them) ────────────────
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "deepseek")
-LLM_MODEL = os.environ.get("LLM_MODEL", "deepseek-v4-flash")
+LLM_MODEL = os.environ.get("LLM_MODEL", "deepseek-v4.1-flash")
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://opencode.ai/inference/openai/v1")
 

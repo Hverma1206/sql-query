@@ -29,7 +29,7 @@ At the top of `app.py`:
 
 ```python
 LLM_PROVIDER = "deepseek"
-LLM_MODEL = "deepseek-v4-flash"
+LLM_MODEL = "deepseek-v4.1-flash"
 DEEPSEEK_API_KEY = ""          # put your key here, or export DEEPSEEK_API_KEY
 DEEPSEEK_BASE_URL = "https://opencode.ai/inference/openai/v1"
 ```
