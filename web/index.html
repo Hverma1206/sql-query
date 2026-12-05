@@ -25,6 +25,7 @@
       <label class="sr-only" for="schema">Database schema</label>
       <select id="schema"><option value="ecommerce">Ecommerce</option><option value="library">Library</option></select>
       <p class="source-caption" id="source-caption">Sample schema · SQLite</p>
+      <div class="source-actions"><button class="connect-button" id="open-connect" type="button">+ Connect database</button><button class="text-button" id="remove-source" type="button" hidden>Remove</button></div>
       <ul class="table-list" id="schema-tables" aria-label="Schema tables"></ul>
     </div>
     <section class="recent-section" id="recent" aria-labelledby="recent-title">
@@ -46,7 +47,7 @@
       <section class="page-heading">
         <div><p class="eyebrow"><span></span> LESS SQL. MORE DISCOVERY.</p><h1>Your data.<br class="mobile-break"> In plain English.</h1><p class="intro">Go from a good question to a clear answer.</p></div>
         <div class="mode-switch" role="group" aria-label="Workspace mode"><button id="sample-mode" type="button" aria-pressed="true">Sample</button><button id="live-mode" type="button" aria-pressed="false">Live database</button></div>
-        <div class="mobile-source"><label for="mobile-schema">Data source</label><select id="mobile-schema"><option value="ecommerce">Ecommerce</option><option value="library">Library</option></select></div>
+        <div class="mobile-source"><label for="mobile-schema">Data source</label><select id="mobile-schema"><option value="ecommerce">Ecommerce</option><option value="library">Library</option></select><button class="outline-button" id="open-connect-mobile" type="button">+ Connect</button></div>
       </section>
       <div class="mode-note" id="mode-note"><span aria-hidden="true">◈</span><p><strong>A little room to explore.</strong> Try a curated example. Sample results need no database or API key.</p><span class="small-tag">SAMPLE DATA</span></div>
       <div class="editor-layout">
@@ -70,12 +71,33 @@
         <div class="results-top"><div class="results-heading"><span class="result-indicator" id="result-indicator" aria-hidden="true"></span><h2 id="results-title">A closer look</h2><span id="result-badge" class="result-badge">Sample result</span></div><div class="result-actions"><button class="outline-button" id="copy-sql" type="button">Copy SQL</button><button class="outline-button" id="export-csv" type="button"><span aria-hidden="true">↓</span> Export CSV</button></div></div>
         <div class="result-toolbar"><div class="tabs" role="tablist" aria-label="Result view"><button id="table-tab" type="button" role="tab" aria-selected="true" aria-controls="table-panel">Results <span id="row-badge">0</span></button><button id="sql-tab" type="button" role="tab" aria-selected="false" aria-controls="sql-panel" tabindex="-1">SQL query</button></div><label class="filter-label"><span aria-hidden="true">⌕</span><input id="filter-rows" type="search" placeholder="Filter results…" aria-label="Filter result rows"></label></div>
         <div id="table-panel" role="tabpanel" aria-labelledby="table-tab" tabindex="0"><div class="table-scroll"><table id="result-table"><caption class="sr-only">Query results</caption><thead></thead><tbody></tbody></table></div><div class="empty-result" id="empty-result" hidden><span aria-hidden="true">⌕</span><h3>No rows to show</h3><p id="empty-detail">Run a question to explore your data.</p></div></div>
-        <div id="sql-panel" role="tabpanel" aria-labelledby="sql-tab" tabindex="0" hidden><div class="sql-caption"><span>SQLITE</span><span id="sql-caption">Illustrative SQL · sample mode</span></div><pre><code id="sql-code"></code></pre></div>
+        <div id="sql-panel" role="tabpanel" aria-labelledby="sql-tab" tabindex="0" hidden><div class="sql-caption"><span id="sql-dialect">SQLITE</span><span id="sql-caption">Illustrative SQL · sample mode</span></div><pre><code id="sql-code"></code></pre></div>
         <footer class="result-footer"><span id="result-summary">Choose an example to get started</span><div id="result-metrics"></div></footer>
       </section>
       <footer class="page-footer"><span><span class="footer-symbol">✳</span> Built for the curious.</span><span>QueryMind <span class="footer-dot">·</span> Natural language → SQL</span></footer>
     </main>
   </div>
+  <dialog class="connect-dialog" id="connect-dialog" aria-labelledby="connect-title">
+    <form id="connect-form" method="dialog">
+      <h2 id="connect-title">Connect your database</h2>
+      <p class="connect-intro">QueryMind reads your schema, sends it with your question to the LLM, and runs the generated SQL read-only.</p>
+      <label class="field">Name<input id="connect-name" required maxlength="40" pattern="[A-Za-z0-9_\-]+" placeholder="my_shop" autocomplete="off"></label>
+      <div class="connect-tabs" role="tablist" aria-label="Connection type">
+        <button type="button" role="tab" id="tab-upload" aria-selected="true">Upload SQLite file</button>
+        <button type="button" role="tab" id="tab-url" aria-selected="false">Connection URL</button>
+      </div>
+      <div id="panel-upload">
+        <label class="field">SQLite file (.db, .sqlite)<input id="connect-file" type="file" accept=".db,.sqlite,.sqlite3,.db3"></label>
+        <p class="field-help">Saved on this server in <code>data/uploads/</code>, so it survives restarts.</p>
+      </div>
+      <div id="panel-url" hidden>
+        <label class="field">Connection URL<input id="connect-url" type="text" placeholder="postgresql://user:password@localhost:5432/mydb" autocomplete="off" spellcheck="false"></label>
+        <p class="field-help">PostgreSQL <code>postgresql://…</code> (needs <code>pip install psycopg2-binary</code>), MySQL <code>mysql://…</code> (needs <code>pip install pymysql</code>), or a SQLite path <code>sqlite:///path/to/file.db</code>. Use a read-only database user. URLs are kept in memory only; add them to <code>DATABASES</code> in <code>app.py</code> to keep them.</p>
+      </div>
+      <p class="connect-error" id="connect-error" role="alert" hidden></p>
+      <div class="connect-buttons"><button class="outline-button" id="connect-cancel" type="button">Cancel</button><button class="primary-button" id="connect-submit" type="submit">Connect</button></div>
+    </form>
+  </dialog>
   <div class="toast" id="toast" role="status" hidden></div>
 </body>
 </html>

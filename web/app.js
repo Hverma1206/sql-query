@@ -49,7 +49,8 @@ const SCHEMAS = {
   library: [['books', 6], ['members', 5], ['loans', 6], ['fines', 4]],
 };
 const $ = id => document.getElementById(id);
-const state = {mode: 'sample', schema: 'ecommerce', result: null, history: [], busy: false, healthId: 0};
+const state = {mode: 'sample', schema: 'ecommerce', result: null, history: [], busy: false, healthId: 0, sources: {}};
+const DIALECTS = {sqlite: 'SQLite', postgresql: 'PostgreSQL', mysql: 'MySQL'};
 let toastTimer;
 
 function element(tag, text, className) {
@@ -74,7 +75,7 @@ function status(message = '', loading = false) {
 
 function setBusy(busy) {
   state.busy = busy;
-  ['run-query', 'schema', 'mobile-schema', 'sample-mode', 'live-mode', 'question'].forEach(id => { $(id).disabled = busy; });
+  ['run-query', 'schema', 'mobile-schema', 'sample-mode', 'live-mode', 'question', 'open-connect', 'open-connect-mobile', 'remove-source'].forEach(id => { $(id).disabled = busy; });
   document.querySelectorAll('#suggestion-list button, #history-list button').forEach(button => { button.disabled = busy; });
   $('results').setAttribute('aria-busy', String(busy));
   $('run-label').textContent = busy ? 'Working…' : state.mode === 'sample' ? 'Run sample' : 'Run query';
@@ -109,6 +110,7 @@ async function checkHealth() {
     if (requestId !== state.healthId || state.mode !== 'live') return;
     const names = data.schemas_available;
     if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== 'string')) throw new Error('invalid health response');
+    state.sources = data.sources && typeof data.sources === 'object' ? data.sources : {};
     updateSchemas(names);
     setConnection('API reachable');
     if (data.live_configured === false) status('The API is running, but live queries need DEEPSEEK_API_KEY. Set it in app.py and restart.');
@@ -131,7 +133,7 @@ function setMode(mode) {
   const copy = $('mode-note').querySelector('p');
   copy.replaceChildren(
     element('strong', mode === 'sample' ? 'A little room to explore. ' : 'Connected to your curiosity. '),
-    document.createTextNode(mode === 'sample' ? 'Try a curated example. Sample results need no database or API key.' : 'Questions run against the bundled SQLite database via DeepSeek. Review the SQL alongside every answer.'),
+    document.createTextNode(mode === 'sample' ? 'Try a curated example. Sample results need no database or API key.' : 'Questions run against the selected database via DeepSeek, read-only. Review the SQL alongside every answer.'),
   );
   $('mode-note').querySelector('.small-tag').textContent = mode === 'sample' ? 'SAMPLE DATA' : 'LIVE QUERIES';
   if (mode === 'sample') updateSchemas(Object.keys(SAMPLES));
@@ -149,13 +151,18 @@ function setMode(mode) {
 function renderSchema() {
   $('mobile-schema').replaceChildren(...[...$('schema').options].map(option => option.cloneNode(true)));
   $('mobile-schema').value = state.schema;
-  $('source-caption').textContent = state.mode === 'sample' ? 'Sample schema · SQLite' : 'Live database · SQLite';
-  const tables = SCHEMAS[state.schema] || [];
+  const source = state.mode === 'live' ? state.sources[state.schema] : null;
+  const dialect = DIALECTS[source?.dialect] || 'SQLite';
+  $('source-caption').textContent = state.mode === 'sample' ? 'Sample schema · SQLite' : `${source && source.kind !== 'builtin' ? 'Your database' : 'Live database'} · ${dialect}`;
+  $('sql-dialect').textContent = dialect.toUpperCase();
+  $('remove-source').hidden = !source || source.kind === 'builtin';
+  const tables = source ? source.tables || [] : SCHEMAS[state.schema] || [];
   $('schema-tables').replaceChildren(...tables.map(([name, count]) => {
     const item = element('li', name);
     item.append(element('span', `${count} cols`));
     return item;
   }));
+  document.querySelector('.suggestions').hidden = !(SAMPLES[state.schema] || []).length;
   $('suggestion-list').replaceChildren(...(SAMPLES[state.schema] || []).map(sample => {
     const button = element('button', sample.label);
     button.type = 'button';
@@ -383,6 +390,89 @@ $('copy-sql').addEventListener('click', async () => {
   });
 });
 $('clear-history').addEventListener('click', () => { state.history = []; renderHistory(); notify('Session history cleared.'); });
+
+/* Connect your own database: upload a SQLite file or give a connection URL. */
+let connectKind = 'upload';
+function selectConnectTab(kind) {
+  connectKind = kind;
+  $('tab-upload').setAttribute('aria-selected', String(kind === 'upload'));
+  $('tab-url').setAttribute('aria-selected', String(kind === 'url'));
+  $('panel-upload').hidden = kind !== 'upload';
+  $('panel-url').hidden = kind !== 'url';
+}
+function openConnect() {
+  if (state.busy) return;
+  $('connect-form').reset();
+  $('connect-error').hidden = true;
+  selectConnectTab('upload');
+  $('connect-dialog').showModal();
+  $('connect-name').focus();
+}
+$('open-connect').addEventListener('click', openConnect);
+$('open-connect-mobile').addEventListener('click', openConnect);
+$('tab-upload').addEventListener('click', () => selectConnectTab('upload'));
+$('tab-url').addEventListener('click', () => selectConnectTab('url'));
+$('connect-cancel').addEventListener('click', () => $('connect-dialog').close());
+$('connect-file').addEventListener('change', () => {
+  const file = $('connect-file').files[0];
+  if (file && !$('connect-name').value) $('connect-name').value = file.name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+});
+$('connect-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const name = $('connect-name').value.trim();
+  const fail = message => { $('connect-error').textContent = message; $('connect-error').hidden = false; };
+  $('connect-error').hidden = true;
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) return fail('Name: 1–40 letters, digits, - or _.');
+  let request;
+  if (connectKind === 'upload') {
+    const file = $('connect-file').files[0];
+    if (!file) return fail('Choose a SQLite file to upload.');
+    request = fetch(`/upload?name=${encodeURIComponent(name)}`, {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: file});
+  } else {
+    const url = $('connect-url').value.trim();
+    if (!url) return fail('Enter a connection URL.');
+    request = fetch('/connect', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, url})});
+  }
+  $('connect-submit').disabled = true;
+  $('connect-submit').textContent = 'Connecting…';
+  try {
+    const response = await request;
+    let data = {};
+    try { data = await response.json(); } catch { /* handled below */ }
+    if (!response.ok) return fail(data.detail || `Could not connect (HTTP ${response.status}).`);
+    $('connect-dialog').close();
+    state.schema = name;
+    if (state.mode !== 'live') setMode('live'); else await checkHealth();
+    await waitForSource(name);
+    chooseSchema(name);
+    notify(`Connected “${name}” · ${data.tables?.length || 0} tables. Ask it anything.`);
+    $('question').focus();
+  } catch {
+    fail('Unable to reach the QueryMind server.');
+  } finally {
+    $('connect-submit').disabled = false;
+    $('connect-submit').textContent = 'Connect';
+  }
+});
+async function waitForSource(name) {
+  for (let i = 0; i < 20 && !state.sources[name]; i++) await new Promise(resolve => setTimeout(resolve, 150));
+}
+$('remove-source').addEventListener('click', async () => {
+  const name = state.schema;
+  if (state.busy || !confirm(`Remove “${name}” from QueryMind? Your database itself is not changed.`)) return;
+  try {
+    const response = await fetch('/disconnect', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail);
+    state.schema = 'ecommerce';
+    await checkHealth();
+    chooseSchema(state.schema);
+    notify(`Removed “${name}”.${data.note || ''}`);
+  } catch (error) {
+    notify(error.message || 'Could not remove that database.');
+  }
+});
+
 renderSchema();
 loadSample(SAMPLES.ecommerce[0], false);
 setMode('live');
