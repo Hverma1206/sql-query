@@ -44,175 +44,92 @@ const SAMPLES = {
   ],
 };
 
-const SCHEMAS = {
-  ecommerce: [['customers', 6], ['orders', 5], ['order_items', 6], ['products', 6], ['categories', 3], ['reviews', 6], ['payments', 6]],
-  library: [['books', 6], ['members', 5], ['loans', 6], ['fines', 4]],
-};
 const $ = id => document.getElementById(id);
-const state = {mode: 'sample', schema: 'ecommerce', result: null, history: [], busy: false, healthId: 0};
+const state = {mode: 'live', schema: 'ecommerce', turns: [], busy: false};
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let toastTimer;
 
-function element(tag, text, className) {
+function el(tag, text, className) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
   if (className) node.className = className;
   return node;
 }
 
+function button(text, onClick, className = 'link-button') {
+  const b = el('button', text, className);
+  b.type = 'button';
+  b.addEventListener('click', onClick);
+  return b;
+}
+
 function notify(message) {
   clearTimeout(toastTimer);
   $('toast').textContent = message;
   $('toast').hidden = false;
-  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3200);
-}
-
-function status(message = '', loading = false) {
-  $('status-message').textContent = message;
-  $('status-message').hidden = !message;
-  $('status-message').classList.toggle('loading', loading);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3000);
 }
 
 function setBusy(busy) {
   state.busy = busy;
-  ['run-query', 'schema', 'mobile-schema', 'sample-mode', 'live-mode', 'question'].forEach(id => { $(id).disabled = busy; });
-  document.querySelectorAll('#suggestion-list button, #history-list button').forEach(button => { button.disabled = busy; });
-  $('results').setAttribute('aria-busy', String(busy));
-  $('run-label').textContent = busy ? 'Working…' : state.mode === 'sample' ? 'Run sample' : 'Run query';
+  ['send', 'schema', 'sample-mode', 'live-mode', 'new-chat'].forEach(id => { $(id).disabled = busy; });
+  document.querySelectorAll('.examples button').forEach(b => { b.disabled = busy; });
 }
 
-function setConnection(message, offline = false) {
-  $('connection').replaceChildren(element('i'), document.createTextNode(message));
-  $('connection').classList.toggle('offline', offline);
+function scrollDown() {
+  window.scrollTo({top: document.body.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth'});
 }
 
-function updateSchemas(names) {
-  $('schema').replaceChildren(...names.map(name => {
-    const option = element('option', name.charAt(0).toUpperCase() + name.slice(1));
-    option.value = name;
-    return option;
-  }));
-  if (!names.includes(state.schema)) state.schema = names[0];
-  $('schema').value = state.schema;
-  $('source-count').textContent = String(names.length).padStart(2, '0');
-  renderSchema();
+function sourceBody(extra = {}) {
+  return JSON.stringify({schema_name: state.schema, database_url: $('database-url').value.trim() || undefined, ...extra});
 }
 
+async function postJson(path, body, signal) {
+  const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body, signal});
+  const data = await response.json().catch(() => { throw new Error('The server sent an unexpected response. Check that `python app.py` is running.'); });
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Request failed (HTTP ${response.status}).`);
+  return data;
+}
+
+// ── Connection ─────────────────────────────────────────────────────────────
 async function checkHealth() {
-  const requestId = ++state.healthId;
-  setConnection('Checking API…');
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const setConnection = (text, cls) => { $('connection-text').textContent = text; $('connection').className = `connection ${cls}`; };
   try {
-    const response = await fetch('/health', {signal: controller.signal, headers: {Accept: 'application/json'}});
-    if (!response.ok) throw new Error('unavailable');
+    const response = await fetch('/health', {headers: {Accept: 'application/json'}});
+    if (!response.ok) throw new Error();
     const data = await response.json();
-    if (requestId !== state.healthId || state.mode !== 'live') return;
-    const names = data.schemas_available;
-    if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== 'string')) throw new Error('invalid health response');
-    updateSchemas(names);
-    setConnection('API reachable');
-    if (data.live_configured === false) status('The API is running, but live queries need DEEPSEEK_API_KEY. Set it in app.py and restart.');
+    const provider = data.provider ? data.provider.charAt(0).toUpperCase() + data.provider.slice(1) : 'a hosted API';
+    $('llm-location').textContent = data.local_llm ? 'The model runs on this machine, so nothing leaves it.' : `The model runs on ${provider}.`;
+    if (data.live_configured === false) { setConnection('No API key', 'offline'); return 'Live questions need GROQ_API_KEY. Add it to .env and restart.'; }
+    setConnection(data.local_llm ? 'Local model' : 'Connected', 'ok');
+    return '';
   } catch {
-    if (requestId !== state.healthId || state.mode !== 'live') return;
-    setConnection('API unavailable', true);
-    status('Live queries need the QueryMind backend at this address. Start it with `python app.py`, or switch to Sample to explore the interface.');
-  } finally {
-    clearTimeout(timeout);
+    setConnection('Offline', 'offline');
+    return 'The QueryMind server is not reachable. Start it with `python app.py`, or switch to Sample.';
   }
 }
 
-function setMode(mode) {
-  if (state.busy || mode === state.mode) return;
-  state.mode = mode;
-  state.healthId++;
-  status();
-  $('sample-mode').setAttribute('aria-pressed', String(mode === 'sample'));
-  $('live-mode').setAttribute('aria-pressed', String(mode === 'live'));
-  const copy = $('mode-note').querySelector('p');
-  copy.replaceChildren(
-    element('strong', mode === 'sample' ? 'A little room to explore. ' : 'Connected to your curiosity. '),
-    document.createTextNode(mode === 'sample' ? 'Try a curated example. Sample results need no database or API key.' : 'Questions run against the bundled SQLite database via DeepSeek. Review the SQL alongside every answer.'),
-  );
-  $('mode-note').querySelector('.small-tag').textContent = mode === 'sample' ? 'SAMPLE DATA' : 'LIVE QUERIES';
-  if (mode === 'sample') updateSchemas(Object.keys(SAMPLES));
-  renderSchema();
-  renderResult(null);
-  setBusy(false);
-  if (mode === 'sample') {
-    setConnection('Sample workspace');
-    loadSample(SAMPLES[state.schema][0], false);
-  } else {
-    checkHealth();
-  }
+// ── Thread ─────────────────────────────────────────────────────────────────
+function renderWelcome(note = '') {
+  $('welcome').hidden = state.turns.length > 0 || $('thread').querySelector('.msg') !== null;
+  $('examples').replaceChildren(...(SAMPLES[state.schema] || []).map(sample => button(sample.question, () => ask(sample.question), '')));
+  $('welcome').querySelector('.setup-note')?.remove();
+  if (note) $('welcome').append(el('p', note, 'hint setup-note'));
 }
 
-function renderSchema() {
-  $('mobile-schema').replaceChildren(...[...$('schema').options].map(option => option.cloneNode(true)));
-  $('mobile-schema').value = state.schema;
-  $('source-caption').textContent = state.mode === 'sample' ? 'Sample schema · SQLite' : 'Live database · SQLite';
-  const tables = SCHEMAS[state.schema] || [];
-  $('schema-tables').replaceChildren(...tables.map(([name, count]) => {
-    const item = element('li', name);
-    item.append(element('span', `${count} cols`));
-    return item;
-  }));
-  $('suggestion-list').replaceChildren(...(SAMPLES[state.schema] || []).map(sample => {
-    const button = element('button', sample.label);
-    button.type = 'button';
-    button.title = sample.question;
-    button.addEventListener('click', () => {
-      $('question').value = sample.question;
-      $('question').focus();
-      status();
-    });
-    return button;
-  }));
+function addMessage(kind) {
+  $('welcome').hidden = true;
+  const box = el('article', undefined, `msg msg-${kind}`);
+  $('thread').append(box);
+  return box;
 }
 
-function loadSample(sample, remember = true) {
-  $('question').value = sample.question;
-  const result = {success: true, sample: true, sql: sample.sql, columns: sample.columns, rows: sample.rows, row_count: sample.rows.length, schema_tables_used: sample.tables, attempts: null, latency_ms: null};
-  renderResult(result);
-  if (remember) rememberQuery(sample.question);
-}
-
-function rememberQuery(question) {
-  state.history = [{question, schema: state.schema, mode: state.mode}, ...state.history.filter(item => !(item.question === question && item.schema === state.schema && item.mode === state.mode))].slice(0, 6);
-  renderHistory();
-}
-
-function renderHistory() {
-  $('history-empty').hidden = state.history.length > 0;
-  $('clear-history').hidden = state.history.length === 0;
-  $('history-list').replaceChildren(...state.history.map(item => {
-    const li = element('li');
-    const button = element('button', item.question);
-    button.type = 'button';
-    button.title = `${item.mode} · ${item.schema} · ${item.question}`;
-    button.disabled = state.busy;
-    button.addEventListener('click', () => {
-      if (state.busy) return;
-      setMode(item.mode);
-      if (![...$('schema').options].some(option => option.value === item.schema)) {
-        const option = element('option', item.schema); option.value = item.schema; $('schema').append(option);
-      }
-      state.schema = item.schema;
-      $('schema').value = item.schema;
-      renderSchema();
-      renderResult(null);
-      $('question').value = item.question;
-      $('question').focus();
-    });
-    li.append(button);
-    return li;
-  }));
-}
-
-function tableData(result) {
-  const rows = Array.isArray(result?.rows) ? result.rows : [];
-  let columns = Array.isArray(result?.columns) ? result.columns : [];
-  if (!columns.length && rows.length) columns = Array.isArray(rows[0]) ? rows[0].map((_, i) => `column_${i + 1}`) : Object.keys(rows[0]);
-  return {columns, rows: rows.map(row => Array.isArray(row) ? row : columns.map(key => row[key]))};
+function newChat() {
+  state.turns = [];
+  $('thread').querySelectorAll('.msg').forEach(node => node.remove());
+  checkHealth().then(note => renderWelcome(state.mode === 'live' ? note : ''));
+  renderWelcome();
+  $('question').focus();
 }
 
 function displayValue(value) {
@@ -221,168 +138,230 @@ function displayValue(value) {
   return String(value);
 }
 
-function renderTable() {
-  const {columns, rows} = tableData(state.result);
-  const filter = $('filter-rows').value.trim().toLowerCase();
-  const filtered = rows.map((row, index) => ({row, index})).filter(({row}) => row.some(value => displayValue(value).toLowerCase().includes(filter)));
-  const heading = element('tr');
-  ['#', ...columns].forEach(name => { const th = element('th', name); th.scope = 'col'; heading.append(th); });
-  $('result-table').querySelector('thead').replaceChildren(heading);
-  $('result-table').querySelector('tbody').replaceChildren(...filtered.map(({row, index}) => {
-    const tr = element('tr');
-    tr.append(element('td', String(index + 1).padStart(2, '0')));
-    row.forEach(value => {
-      const td = element('td', displayValue(value), value == null ? 'null-value' : '');
-      td.title = displayValue(value);
-      tr.append(td);
-    });
-    return tr;
-  }));
-  $('result-table').hidden = filtered.length === 0;
-  $('empty-result').hidden = filtered.length > 0;
-  $('empty-detail').textContent = filter ? 'No rows match this filter. Try a different search.' : !state.result ? 'Run a question to explore your data.' : !state.result.success ? 'This query did not return a successful result. Check the message above.' : 'The query completed successfully and returned no rows.';
-  $('row-badge').textContent = rows.length;
-  $('result-summary').textContent = !state.result ? 'Ready for your next question' : `${filter ? `${filtered.length} of ` : ''}${rows.length} row${rows.length === 1 ? '' : 's'} · ${state.result.sample ? 'Illustrative sample data' : 'Database result'}`;
+function tableData(result) {
+  const rows = result.rows || [];
+  const columns = result.columns?.length ? result.columns : rows.length && !Array.isArray(rows[0]) ? Object.keys(rows[0]) : [];
+  return {columns, rows: rows.map(row => Array.isArray(row) ? row : columns.map(key => row[key]))};
 }
 
-function renderSql(sql) {
-  // Build text nodes rather than injecting SQL or database values into HTML.
+function buildTable({columns, rows}) {
+  const table = el('table');
+  const head = el('tr');
+  columns.forEach(name => { const th = el('th', name); th.scope = 'col'; head.append(th); });
+  const thead = el('thead'); thead.append(head);
+  const tbody = el('tbody');
+  rows.forEach(row => {
+    const tr = el('tr');
+    row.forEach(value => { const td = el('td', displayValue(value), value == null ? 'null-value' : ''); td.title = displayValue(value); tr.append(td); });
+    tbody.append(tr);
+  });
+  table.append(thead, tbody);
+  const wrap = el('div', undefined, 'table-wrap');
+  wrap.append(table);
+  return wrap;
+}
+
+function highlightSql(sql) {
+  // Text nodes only: SQL and data never become HTML.
   const fragment = document.createDocumentFragment();
-  const pattern = /('(?:''|[^'])*')|\b(SELECT|FROM|JOIN|LEFT|RIGHT|INNER|OUTER|ON|AS|WHERE|AND|OR|GROUP|BY|ORDER|DESC|ASC|LIMIT|COUNT|SUM|AVG|DISTINCT|HAVING|WITH|IS|NULL|FALSE|TRUE|NOT|IN)\b|\b(\d+(?:\.\d+)?)\b/gi;
+  const pattern = /('(?:''|[^'])*')|\b(SELECT|FROM|JOIN|LEFT|RIGHT|INNER|OUTER|ON|AS|WHERE|AND|OR|GROUP|BY|ORDER|DESC|ASC|LIMIT|COUNT|SUM|AVG|MIN|MAX|ROUND|DISTINCT|HAVING|WITH|IS|NULL|FALSE|TRUE|NOT|IN|CASE|WHEN|THEN|ELSE|END)\b|\b(\d+(?:\.\d+)?)\b/gi;
   let offset = 0;
   for (const match of sql.matchAll(pattern)) {
     fragment.append(document.createTextNode(sql.slice(offset, match.index)));
-    fragment.append(element('span', match[0], match[1] ? 'sql-string' : match[2] ? 'sql-keyword' : 'sql-number'));
+    fragment.append(el('span', match[0], match[1] ? 'sql-string' : match[2] ? 'sql-keyword' : 'sql-number'));
     offset = match.index + match[0].length;
   }
   fragment.append(document.createTextNode(sql.slice(offset)));
-  $('sql-code').replaceChildren(fragment);
+  return fragment;
 }
 
-function renderResult(result) {
-  state.result = result;
-  $('filter-rows').value = '';
-  $('copy-sql').disabled = !result?.sql;
-  $('export-csv').disabled = !result?.success || !result?.rows?.length;
-  $('result-badge').textContent = !result ? 'Ready' : result.sample ? 'Sample result' : result.success ? 'Query complete' : 'Query unsuccessful';
-  $('result-indicator').classList.toggle('error', result?.success === false);
-  $('sql-caption').textContent = result?.sample ? 'Illustrative SQL · sample mode' : 'SQL from the query pipeline';
-  renderSql(result?.sql || '-- Your SQL will appear here after you run a query.');
-  $('result-metrics').replaceChildren();
-  if (result) {
-    const labels = result.sample ? [`${result.schema_tables_used.length} tables in this example`] : [`${result.attempts} attempt${result.attempts === 1 ? '' : 's'}`, `${(result.latency_ms / 1000).toFixed(2)}s`, result.correction_applied ? 'Correction applied' : 'No correction'];
-    $('result-metrics').append(...labels.map(label => element('span', label)));
-    if (state.mode === 'live' && result.schema_tables_used?.length) $('schema-tables').replaceChildren(...result.schema_tables_used.map(name => element('li', name)));
-  }
-  renderTable();
-}
-
-function selectTab(name, focus = false) {
-  ['table', 'sql'].forEach(tab => {
-    const selected = tab === name;
-    $(`${tab}-tab`).setAttribute('aria-selected', String(selected));
-    $(`${tab}-tab`).tabIndex = selected ? 0 : -1;
-    $(`${tab}-panel`).hidden = !selected;
-  });
-  document.querySelector('.filter-label').hidden = name !== 'table';
-  if (focus) $(`${name}-tab`).focus();
-}
-
-async function submitQuery(event) {
-  event.preventDefault();
-  if (state.busy) return;
-  const question = $('question').value.trim();
-  if (!question) { status('Write a question first.'); $('question').focus(); return; }
-  if (question.length > 2000) { status('Please keep your question under 2,000 characters.'); return; }
-  status();
-  if (state.mode === 'sample') {
-    const normalize = value => value.toLowerCase().replace(/[?.!]+$/, '').trim();
-    const sample = (SAMPLES[state.schema] || []).find(item => normalize(item.question) === normalize(question));
-    if (!sample) { renderResult(null); status('Sample mode supports the suggested questions below the editor. Choose one, or switch to Live database to ask your own question.'); return; }
-    loadSample(sample);
-    selectTab('table');
-    return;
-  }
-  setBusy(true);
-  renderResult(null);
-  status('Finding the relevant schema, generating SQL, and running your query. The first request can take longer while models load.', true);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 120000);
-  try {
-    const response = await fetch('/query', {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({question, schema_name: state.schema, max_attempts: 3}), signal: controller.signal});
-    let data;
-    try { data = await response.json(); } catch { throw new Error('The backend returned an unexpected response. Check that the QueryMind API is running.'); }
-    if (!response.ok) {
-      const message = Array.isArray(data.detail) ? data.detail.map(item => item.msg).join('; ') : data.detail;
-      throw new Error(typeof message === 'string' ? message : `The request failed (HTTP ${response.status}). Please try again.`);
-    }
-    if (typeof data.success !== 'boolean') throw new Error('The backend returned an invalid query result.');
-    renderResult({...data, sample: false});
-    selectTab('table');
-    rememberQuery(question);
-    status(data.success ? '' : data.error_message || 'The query could not be completed. Try a more specific question.');
-  } catch (error) {
-    status(error.name === 'AbortError' ? 'The browser stopped waiting after two minutes. The server may still be processing the query; check it before submitting again.' : error.message || 'Unable to reach the backend. Check your connection and try again.');
-  } finally {
-    clearTimeout(timeout);
-    setBusy(false);
-  }
+function sqlBlock(sql, dialect) {
+  const details = el('details', undefined, 'sql');
+  details.append(el('summary', `Show SQL (${dialect === 'postgresql' ? 'PostgreSQL' : 'SQLite'})`));
+  const pre = el('pre'); const code = el('code'); code.append(highlightSql(sql)); pre.append(code);
+  details.append(pre);
+  return details;
 }
 
 function csvCell(value) {
   if (value == null) return '""';
   let text = displayValue(value);
-  // Quoting alone does not stop spreadsheet formula execution.
-  if (typeof value === 'string' && /^[\s]*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;
+  if (typeof value === 'string' && /^[\s]*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;  // stop spreadsheet formulas
   return '"' + text.replace(/"/g, '""') + '"';
 }
 
-function exportCsv() {
-  const {columns, rows} = tableData(state.result);
-  if (!rows.length) return;
-  const csv = [columns, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], {type: 'text/csv;charset=utf-8;'}));
-  const link = element('a');
-  link.href = url;
-  link.download = `querymind-${state.schema.replace(/[^a-z0-9_-]/gi, '_')}-${state.result.sample ? 'sample' : 'results'}.csv`;
-  document.body.append(link);
+function exportCsv(data) {
+  const csv = [data.columns, ...data.rows].map(row => row.map(csvCell).join(',')).join('\r\n');
+  const link = el('a');
+  link.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
+  link.download = `querymind-${state.schema}.csv`;
   link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  notify('CSV exported. Includes all result rows.');
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-$('query-form').addEventListener('submit', submitQuery);
+async function sendFeedback(result, helpful, yes, no) {
+  try {
+    const data = await postJson('/feedback', sourceBody({question: result.question, sql: result.sql, helpful}));
+    yes.setAttribute('aria-pressed', String(helpful));
+    no.setAttribute('aria-pressed', String(!helpful));
+    notify(helpful ? `Remembered. Similar questions will reuse this query (${data.examples} saved).` : 'Got it. This query won\'t be reused.');
+  } catch (error) { notify(error.message); }
+}
+
+function renderAnswer(box, result) {
+  box.replaceChildren();
+  if (result.clarification) {
+    box.append(el('p', 'One detail first', 'clarify-label'), el('p', result.clarification), el('p', 'Reply below and I\'ll answer.', 'note'));
+    return;
+  }
+  if (!result.success) {
+    box.classList.add('error');
+    box.append(el('p', result.error_message || 'The question could not be answered. Try rephrasing it.'));
+    if (result.sql) box.append(sqlBlock(result.sql, result.dialect));
+    return;
+  }
+  if (result.explanation) box.append(el('p', result.explanation));
+  const data = tableData(result);
+  box.append(data.rows.length ? buildTable(data) : el('p', 'The query ran and returned no rows.', 'empty-rows'));
+
+  const facts = [`${data.rows.length} row${data.rows.length === 1 ? '' : 's'}`];
+  if (result.sample) facts.push('prepared sample');
+  else {
+    facts.push(`${(result.latency_ms / 1000).toFixed(1)} s`);
+    if (result.correction_applied) facts.push(`self-corrected after ${result.attempts - 1} failed attempt${result.attempts === 2 ? '' : 's'}`);
+    if (result.examples_used) facts.push(`used ${result.examples_used} saved example${result.examples_used === 1 ? '' : 's'}`);
+    if (result.private) facts.push('private mode');
+  }
+  const actions = el('div', undefined, 'msg-actions');
+  actions.append(
+    button('Copy SQL', async () => { try { await navigator.clipboard.writeText(result.sql); notify('SQL copied.'); } catch { notify('Clipboard is unavailable. Open "Show SQL" to select it.'); } }),
+    button('Export CSV', () => exportCsv(data)),
+  );
+  if (result.standalone) {  // follow-ups depend on earlier turns, so only standalone answers are saved as examples
+    const yes = button('Correct', () => sendFeedback(result, true, yes, no));
+    const no = button('Wrong', () => sendFeedback(result, false, yes, no));
+    yes.setAttribute('aria-pressed', 'false'); no.setAttribute('aria-pressed', 'false');
+    actions.append(el('span', undefined, 'divider'), yes, no);
+  }
+  const meta = el('div', undefined, 'msg-meta');
+  meta.append(el('span', facts.join(', ')), actions);
+  box.append(meta, sqlBlock(result.sql, result.dialect));
+}
+
+async function ask(question) {
+  question = question.trim();
+  if (!question || state.busy) return;
+  addMessage('user').append(el('p', question));
+  const box = addMessage('bot');
+
+  if (state.mode === 'sample') {
+    const normalize = v => v.toLowerCase().replace(/[?.!]+$/, '').trim();
+    const sample = (SAMPLES[state.schema] || []).find(item => normalize(item.question) === normalize(question));
+    if (sample) {
+      renderAnswer(box, {success: true, sample: true, sql: sample.sql, columns: sample.columns, rows: sample.rows,
+        explanation: 'This is a prepared example answer. Switch to Live to run questions against the real database.'});
+    } else {
+      box.append(el('p', 'Sample mode only answers the example questions.'),
+        button('Switch to Live and ask this', () => { const asked = box.previousElementSibling; setMode('live', false); box.remove(); asked?.remove(); ask(question); }, 'secondary-button'));
+    }
+    scrollDown();
+    return;
+  }
+
+  setBusy(true);
+  const started = Date.now();
+  const thinking = el('p', 'Reading the schema and writing SQL…', 'thinking');
+  box.append(thinking);
+  const ticker = setInterval(() => { thinking.textContent = `Reading the schema and writing SQL… ${Math.round((Date.now() - started) / 1000)} s`; }, 1000);
+  scrollDown();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 120000);
+  const history = state.turns.slice(-6);
+  try {
+    const result = await postJson('/query', sourceBody({question, max_attempts: 3, private: $('private-mode').checked, history}), controller.signal);
+    renderAnswer(box, {...result, question, standalone: history.length === 0});
+    if (result.success) state.turns.push({question, sql: result.sql});
+    else if (result.clarification) state.turns.push({question, clarification: result.clarification});
+  } catch (error) {
+    box.replaceChildren(el('p', error.name === 'AbortError' ? 'Stopped waiting after two minutes. The server may still be working; try again shortly.' : error.message));
+    box.classList.add('error');
+  } finally {
+    clearInterval(ticker);
+    clearTimeout(timeout);
+    setBusy(false);
+    scrollDown();
+    $('question').focus();
+  }
+}
+
+function setMode(mode, reset = true) {
+  state.mode = mode;
+  $('sample-mode').setAttribute('aria-pressed', String(mode === 'sample'));
+  $('live-mode').setAttribute('aria-pressed', String(mode === 'live'));
+  $('question').placeholder = mode === 'sample' ? 'Pick an example, or switch to Live to ask anything' : 'Ask a question about your data';
+  if (reset) newChat();
+}
+
+// ── Settings ───────────────────────────────────────────────────────────────
+async function loadGlossary() {
+  try { $('glossary-text').value = (await postJson('/glossary', sourceBody())).text || ''; $('glossary-status').textContent = ''; }
+  catch (error) { $('glossary-status').textContent = error.message; }
+}
+
+async function loadAccuracy() {
+  const tbody = $('accuracy-table').querySelector('tbody');
+  try {
+    const response = await fetch('/eval', {headers: {Accept: 'application/json'}});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || 'No accuracy report yet.');
+    const pct = value => `${Math.round(value * 100)}%`;
+    $('accuracy-summary').textContent = `Accuracy: ${pct(data.accuracy)} of ${data.cases - (data.api_errors || 0)} test questions`;
+    $('accuracy-meta').textContent = `Last run ${data.run_at} with ${data.model}.`;
+    $('accuracy-stats').textContent = `Right on the first try: ${pct(data.first_attempt_accuracy)}. Fixed by self-correction: ${data.rescued_by_correction}. Average time: ${(data.avg_latency_ms / 1000).toFixed(1)} s.${data.api_errors ? ` API errors, not scored: ${data.api_errors}.` : ''}`;
+    tbody.replaceChildren(...data.results.map(row => {
+      const tr = el('tr');
+      tr.append(el('td', row.passed ? 'Pass' : row.api_error ? 'API error' : 'Fail', row.passed ? 'pass' : 'fail'), el('td', row.schema), el('td', row.question));
+      tr.title = row.error || row.sql;
+      return tr;
+    }));
+  } catch (error) {
+    $('accuracy-stats').textContent = error.message === 'Failed to fetch' ? 'Start the server to see the accuracy report.' : error.message;
+    tbody.replaceChildren();
+  }
+}
+
+function applyTheme(theme) {
+  if (theme === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme;
+  document.querySelectorAll('[data-theme-choice]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme)));
+  try { theme === 'system' ? localStorage.removeItem('qm-theme') : localStorage.setItem('qm-theme', theme); } catch {}
+}
+
+// ── Wiring ─────────────────────────────────────────────────────────────────
+$('composer').addEventListener('submit', event => {
+  event.preventDefault();
+  const question = $('question').value;
+  $('question').value = '';
+  $('question').style.height = '';
+  ask(question);
+});
 $('question').addEventListener('keydown', event => {
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); $('query-form').requestSubmit(); }
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composer').requestSubmit(); }
+});
+$('question').addEventListener('input', () => {
+  $('question').style.height = 'auto';
+  $('question').style.height = `${$('question').scrollHeight}px`;
 });
 $('sample-mode').addEventListener('click', () => setMode('sample'));
 $('live-mode').addEventListener('click', () => setMode('live'));
-function chooseSchema(value) {
-  state.schema = value;
-  $('schema').value = value;
-  status(); renderSchema(); renderResult(null);
-  $('question').value = SAMPLES[state.schema]?.[0]?.question || '';
-  if (state.mode === 'sample') loadSample(SAMPLES[state.schema][0], false);
-}
-$('schema').addEventListener('change', () => chooseSchema($('schema').value));
-$('mobile-schema').addEventListener('change', () => chooseSchema($('mobile-schema').value));
-$('filter-rows').addEventListener('input', renderTable);
-$('export-csv').addEventListener('click', exportCsv);
-$('copy-sql').addEventListener('click', async () => {
-  if (!state.result?.sql) return;
-  try { await navigator.clipboard.writeText(state.result.sql); notify('SQL copied to clipboard.'); }
-  catch { selectTab('sql'); notify('Clipboard access is unavailable. Select the SQL to copy it.'); }
+$('new-chat').addEventListener('click', newChat);
+$('schema').addEventListener('change', () => { state.schema = $('schema').value; newChat(); });
+$('open-settings').addEventListener('click', () => { loadGlossary(); loadAccuracy(); $('settings').showModal(); });
+$('database-url').addEventListener('change', () => { newChat(); loadGlossary(); });  // context belongs to one database
+$('save-glossary').addEventListener('click', async () => {
+  try { await postJson('/glossary', sourceBody({text: $('glossary-text').value})); $('glossary-status').textContent = 'Saved.'; }
+  catch (error) { $('glossary-status').textContent = error.message; }
 });
-['table', 'sql'].forEach(tab => {
-  $(`${tab}-tab`).addEventListener('click', () => selectTab(tab));
-  $(`${tab}-tab`).addEventListener('keydown', event => {
-    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-      event.preventDefault(); selectTab(event.key === 'Home' ? 'table' : event.key === 'End' ? 'sql' : tab === 'table' ? 'sql' : 'table', true);
-    }
-  });
-});
-$('clear-history').addEventListener('click', () => { state.history = []; renderHistory(); notify('Session history cleared.'); });
-renderSchema();
-loadSample(SAMPLES.ecommerce[0], false);
+document.querySelectorAll('[data-theme-choice]').forEach(b => b.addEventListener('click', () => applyTheme(b.dataset.themeChoice)));
+
+applyTheme(document.documentElement.dataset.theme || 'system');
 setMode('live');
